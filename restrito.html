@@ -30,18 +30,18 @@
 <main>
   <section id="tela-login">
     <h1>Área do representante</h1>
-    <p class="subtitulo">Acesso restrito aos representantes das atléticas escalados para a mesa.</p>
+    <p class="subtitulo">Acesso restrito à mesa e à diretoria da LAAUSP.</p>
     <form class="cartao" id="form-login" style="max-width:420px">
-      <label class="campo" style="margin-bottom:12px">Senha do representante
-        <input type="password" id="senha" autocomplete="current-password" required>
+      <label class="campo" style="margin-bottom:12px">Seu e-mail
+        <input type="email" id="login-email" autocomplete="email" required>
       </label>
-      <button type="submit">Entrar</button>
+      <button type="submit" id="btn-enviar-link">Enviar link de acesso</button>
       <p id="erro-login" class="vazio" hidden style="color:var(--vermelho);padding:12px 0 0"></p>
+      <p id="link-enviado" hidden style="color:var(--verde);margin:12px 0 0"></p>
     </form>
     <p class="aviso" style="margin-top:20px;max-width:640px">
-      Esta é uma versão piloto: a senha fica no código do site e serve só para
-      esconder a tela do operador durante os testes. Não guarde dados sensíveis
-      aqui até existir autenticação no servidor.
+      Só entra quem a diretoria cadastrou como mesa. Cada conferência fica
+      registrada no servidor com o nome de quem a fez.
     </p>
   </section>
 
@@ -49,7 +49,7 @@
     <h1>Conferência de e-Card</h1>
     <p class="subtitulo">
       Aponte a câmera para o QR Code do e-Card USP do atleta, ou envie a foto do
-      e-Card. A conferência é feita contra a lista de inscritos da modalidade.
+      e-Card. A conferência é feita no servidor, contra a filiação da temporada.
     </p>
 
     <div class="filtros">
@@ -92,24 +92,14 @@
           <h3>Vincular e-Card a um atleta</h3>
           <p style="margin:0 0 10px;color:var(--tinta-fraca);font-size:14px">
             O QR do e-Card carrega só o código do cartão. Informe o número USP para
-            gravar o vínculo <strong id="vinculo-codigo"></strong> ↔ atleta.
+            gravar no servidor o vínculo <strong id="vinculo-codigo"></strong> ↔ atleta.
+            Da próxima vez, o e-Card sozinho basta.
           </p>
           <div class="linha-botoes">
             <input type="text" id="vinculo-nusp" inputmode="numeric" placeholder="Número USP">
-            <input type="text" id="vinculo-nome" placeholder="Nome do atleta">
-            <input type="text" id="vinculo-atletica" placeholder="Atlética">
             <button id="btn-vincular" type="button">Vincular</button>
           </div>
-        </div>
-
-        <div class="cartao" style="margin-top:16px">
-          <h3>Lista de inscritos</h3>
-          <p id="status-elenco" style="margin:0 0 10px;color:var(--tinta-fraca);font-size:14px"></p>
-          <div class="linha-botoes">
-            <button id="btn-elenco" class="secundario" type="button">Importar CSV/JSON</button>
-            <button id="btn-exportar-elenco" class="secundario" type="button">Exportar lista</button>
-            <input type="file" id="arquivo-elenco" accept=".csv,.json,text/csv,application/json" hidden>
-          </div>
+          <p id="vinculo-erro" hidden style="color:var(--vermelho);margin:10px 0 0"></p>
         </div>
       </div>
     </div>
@@ -129,9 +119,9 @@
 import { carregarLiga, ordenarPorData, el, marcarNavegacao } from "./assets/js/liga.js";
 import { montarFeedback } from "./assets/js/feedback.js";
 import { lerCodigo, lerCodigoDeArquivo, interpretarECard, formatosSuportados } from "./assets/js/scanner.js";
-import { carregarFiliados, idDoAtleta, estaRegular } from "./assets/js/atletas.js";
-import { carregarCores, acharAtletica, semAcento } from "./assets/js/cores.js";
-import { HASH_SENHA_REPRESENTANTE, CHAVE_SESSAO, CHAVE_REGISTROS, CHAVE_ELENCO } from "./assets/js/config.js";
+import { carregarCores, acharAtletica } from "./assets/js/cores.js";
+import { CHAVE_REGISTROS } from "./assets/js/config.js";
+import { cliente, enviarLinkDeAcesso, sessaoAtual, sair, meuPapel, conferirECard } from "./assets/js/supabase.js";
 
 marcarNavegacao();
 montarFeedback();
@@ -144,15 +134,15 @@ const caixaResultado = document.getElementById("resultado");
 const listaRegistros = document.getElementById("registros");
 const contador = document.getElementById("contador");
 const seletorJogo = document.getElementById("f-jogo");
-const statusElenco = document.getElementById("status-elenco");
+const erroLogin = document.getElementById("erro-login");
 
 const guardar = (chave, valor) => { try { localStorage.setItem(chave, JSON.stringify(valor)); } catch { /* modo privado */ } };
 const recuperar = (chave, padrao) => { try { return JSON.parse(localStorage.getItem(chave)) ?? padrao; } catch { return padrao; } };
 
+/* Os registros locais são só o histórico desta tela. O registro que vale é a
+   tabela `leituras`, gravada pela própria conferência no servidor. */
 let registros = recuperar(CHAVE_REGISTROS, []);
-let elenco = [];
-let filiados = null;
-let equipesDoJogo = null;
+let atleticasDoJogo = null;
 let cores = null;
 let fluxo = null;
 let lendo = false;
@@ -173,51 +163,59 @@ const NOME_DO_FORMATO = {
   data_matrix: "Data Matrix",
 };
 
-/* ---------- acesso ---------- */
-
-async function hashDe(texto) {
-  const dados = new TextEncoder().encode(texto);
-  const resumo = await crypto.subtle.digest("SHA-256", dados);
-  return [...new Uint8Array(resumo)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
+/* ---------- acesso: link mágico + papel no banco ---------- */
 
 document.getElementById("form-login").addEventListener("submit", async (evento) => {
   evento.preventDefault();
-  const erro = document.getElementById("erro-login");
-  const senha = document.getElementById("senha").value;
-  if (await hashDe(senha) === HASH_SENHA_REPRESENTANTE) {
-    sessionStorage.setItem(CHAVE_SESSAO, "1");
-    abrirPainel();
-  } else {
-    erro.textContent = "Senha incorreta.";
-    erro.hidden = false;
+  erroLogin.hidden = true;
+  const aviso = document.getElementById("link-enviado");
+  const botao = document.getElementById("btn-enviar-link");
+  const email = document.getElementById("login-email").value;
+  botao.disabled = true;
+  try {
+    await enviarLinkDeAcesso(email);
+    aviso.textContent = `Mandamos o link para ${email.trim()}. Abra o e-mail neste aparelho.`;
+    aviso.hidden = false;
+  } catch (erro) {
+    erroLogin.textContent = `Não foi possível enviar o link (${erro.message}).`;
+    erroLogin.hidden = false;
+  } finally {
+    botao.disabled = false;
   }
 });
 
-document.getElementById("btn-sair").addEventListener("click", () => {
-  sessionStorage.removeItem(CHAVE_SESSAO);
+document.getElementById("btn-sair").addEventListener("click", async () => {
   pararCamera();
+  await sair();
   telaPainel.hidden = true;
   telaLogin.hidden = false;
 });
+
+/** A tela só abre para mesa e diretoria. Esconder a tela é conveniência: quem
+    barra de verdade é o banco, que recusa conferir_ecard para outro papel. */
+async function entrarComSessao(sessao) {
+  const papel = await meuPapel();
+  if (papel !== "mesa" && papel !== "diretoria") {
+    erroLogin.textContent = `${sessao.user.email} não está cadastrado como mesa. ` +
+      "Peça à diretoria para incluir seu e-mail.";
+    erroLogin.hidden = false;
+    await sair();
+    return;
+  }
+  await abrirPainel();
+}
 
 async function abrirPainel() {
   telaLogin.hidden = true;
   telaPainel.hidden = false;
   await montarSeletorDeJogos();
-  await carregarElenco();
-  try {
-    filiados = await carregarFiliados();
-  } catch {
-    filiados = null;
-  }
   await avisarFormatos();
   cores = await carregarCores().catch(() => null);
-  await atualizarEquipesDoJogo();
+  atualizarEquipesDoJogo();
   renderizarRegistros();
 }
 
-/* ---------- jogos e lista de inscritos ---------- */
+/* ---------- jogos ---------- */
 
 let todosOsJogos = [];
 
@@ -235,58 +233,6 @@ async function montarSeletorDeJogos() {
     })));
 }
 
-function normalizarElenco(linhas) {
-  return linhas.map((linha) => ({
-    nusp: String(linha.nusp ?? linha.numerousp ?? linha.codpes ?? "").replace(/\D/g, ""),
-    codigoEcard: String(linha.codigoEcard ?? linha.codigoecard ?? linha.ecard ?? "").replace(/\D/g, ""),
-    nome: linha.nome ?? linha.atleta ?? "",
-    atletica: linha.atletica ?? linha.equipe ?? "",
-    modalidade: linha.modalidade ?? "",
-    situacao: linha.situacao ?? "inscrito",
-  })).filter((a) => a.nusp || a.codigoEcard);
-}
-
-function lerCSV(texto) {
-  const linhas = texto.trim().split(/\r?\n/).filter(Boolean);
-  if (!linhas.length) return [];
-  const separador = linhas[0].includes(";") ? ";" : ",";
-  const cabecalho = linhas[0].split(separador).map((c) => c.trim().toLowerCase());
-  return linhas.slice(1).map((linha) => {
-    const celulas = linha.split(separador);
-    return Object.fromEntries(cabecalho.map((c, i) => [c, (celulas[i] ?? "").trim()]));
-  });
-}
-
-async function carregarElenco() {
-  const importado = recuperar(CHAVE_ELENCO, null);
-  if (importado) {
-    elenco = normalizarElenco(importado);
-    statusElenco.textContent = `${elenco.length} atleta(s) — lista importada neste aparelho.`;
-    return;
-  }
-  try {
-    const resposta = await fetch("data/atletas.json", { cache: "no-cache" });
-    if (!resposta.ok) throw new Error();
-    elenco = normalizarElenco(await resposta.json());
-    statusElenco.textContent = `${elenco.length} atleta(s) — lista publicada em data/atletas.json.`;
-  } catch {
-    elenco = [];
-    statusElenco.textContent = "Nenhuma lista carregada: as leituras serão apenas registradas.";
-  }
-}
-
-document.getElementById("btn-elenco").addEventListener("click", () => document.getElementById("arquivo-elenco").click());
-document.getElementById("arquivo-elenco").addEventListener("change", async (evento) => {
-  const arquivo = evento.target.files[0];
-  if (!arquivo) return;
-  const texto = await arquivo.text();
-  const linhas = arquivo.name.endsWith(".json") ? JSON.parse(texto) : lerCSV(texto);
-  elenco = normalizarElenco(linhas);
-  guardar(CHAVE_ELENCO, linhas);
-  statusElenco.textContent = `${elenco.length} atleta(s) — lista importada neste aparelho.`;
-  evento.target.value = "";
-});
-
 async function avisarFormatos() {
   const formatos = await formatosSuportados();
   const leCodigoDeBarras = formatos.some((f) => f !== "qr_code");
@@ -300,11 +246,10 @@ async function avisarFormatos() {
 
 /* A regra é a do regulamento: pelo Artigo 7 joga quem tem vínculo com a IES e
    filiação regular, e pelo Artigo 8, § 1º a conferência do representante "tem um
-   caráter meramente de conferência de filiação". Modalidade e naipe declarados na
-   ficha são intenção de competir, não restrição — qualquer atleta filiado pode
-   jogar qualquer modalidade. Por isso o cruzamento é feito aqui, na hora, sobre a
-   própria filiação: pode jogar quem é filiado regular de uma das atléticas que
-   formam a equipe (uma equipe pode reunir até três, pelo Artigo 6, § 2º). */
+   caráter meramente de conferência de filiação". Modalidade e naipe da ficha
+   são intenção, não restrição. Então a mesa só precisa mandar ao servidor as
+   atléticas que formam as duas equipes (até três cada, Artigo 6, § 2º); quem
+   decide é conferir_ecard. */
 
 function atleticasDaEquipe(equipe) {
   return (equipe || "").split("+")
@@ -313,61 +258,24 @@ function atleticasDaEquipe(equipe) {
     .map((sigla) => acharAtletica(sigla, cores)?.sigla || sigla);
 }
 
-function regularesDa(equipe) {
-  if (!filiados) return [];
-  const siglas = new Set(atleticasDaEquipe(equipe).map(semAcento));
-  return filiados.atletas.filter((a) => siglas.has(semAcento(a.atletica)) && estaRegular(a));
-}
-
-async function atualizarEquipesDoJogo() {
+function atualizarEquipesDoJogo() {
   const status = document.getElementById("status-jogo");
-  const codigo = seletorJogo.value;
-  equipesDoJogo = null;
-
-  if (!codigo) {
+  const jogo = todosOsJogos.find((j) => j.codigo === seletorJogo.value);
+  atleticasDoJogo = null;
+  if (!jogo) {
     status.textContent = "Sem jogo escolhido: a conferência diz apenas se a pessoa está filiada e regular.";
     return;
   }
-  if (!filiados) {
-    status.textContent = "Lista de filiados indisponível — a conferência fica limitada à lista importada.";
-    return;
-  }
-
-  const jogo = todosOsJogos.find((j) => j.codigo === codigo);
-  if (!jogo) {
-    status.textContent = "";
-    return;
-  }
-
-  equipesDoJogo = [jogo.equipeA, jogo.equipeB]
-    .filter(Boolean)
-    .map((equipe) => ({ equipe, atletas: regularesDa(equipe) }));
-
-  const resumo = equipesDoJogo.map((e) => `${e.equipe}: ${e.atletas.length}`).join(" · ");
-  const vazias = equipesDoJogo.filter((e) => !e.atletas.length).map((e) => e.equipe);
-  status.textContent = vazias.length
-    ? `${resumo} atletas regulares. Sem nenhum filiado de ${vazias.join(" e ")} — confira se a ` +
-      "filiação dessa(s) atlética(s) foi importada."
-    : `${resumo} atletas regulares e aptos a entrar em súmula nesta partida.`;
+  const equipes = [jogo.equipeA, jogo.equipeB].filter(Boolean);
+  atleticasDoJogo = equipes.flatMap(atleticasDaEquipe);
+  status.textContent = `Podem jogar filiados regulares de: ${atleticasDoJogo.join(", ")}.`;
 }
 
 seletorJogo.addEventListener("change", atualizarEquipesDoJogo);
 
-/** Diz se o atleta pode jogar a partida escolhida — e por qual equipe.
-
-   Boa parte dos filiados vem do planilhão e não tem número USP, então o filiado
-   já identificado (pela carteirinha, por exemplo) é comparado direto, e não só
-   pelo número. */
-function aptidaoNoJogo({ nusp, codigo, filiado }) {
-  if (!equipesDoJogo) return { verificavel: false };
-  for (const { equipe, atletas } of equipesDoJogo) {
-    const achado = atletas.find((a) =>
-      (filiado && a === filiado) ||
-      (nusp && a.nusp === nusp) ||
-      (codigo && a.codigoEcard && a.codigoEcard === codigo));
-    if (achado) return { verificavel: true, apto: true, atleta: achado, equipe };
-  }
-  return { verificavel: true, apto: false };
+function equipeDaAtletica(sigla) {
+  const jogo = todosOsJogos.find((j) => j.codigo === seletorJogo.value);
+  return [jogo?.equipeA, jogo?.equipeB].find((e) => atleticasDaEquipe(e).includes(sigla));
 }
 
 /* ---------- câmera ---------- */
@@ -446,82 +354,71 @@ document.getElementById("btn-manual").addEventListener("click", () => {
 
 let ultimaLeitura = null;
 
-function processar(payload, origem, formato = "") {
+const VEREDITO = {
+  apto: { nivel: "ok", titulo: "Liberado para jogar" },
+  irregular: { nivel: "erro", titulo: "Impedido: filiação irregular" },
+  outra_atletica: { nivel: "erro", titulo: "Não é de nenhuma das equipes deste jogo" },
+  nao_encontrado: { nivel: "alerta", titulo: "Não encontrado na filiação" },
+};
+
+/* A carteirinha da LAAUSP traz o número USP em texto puro, então ela serve
+   para achar a pessoa, não para provar quem ela é — confira o rosto. */
+async function processar(payload, origem, formato = "") {
   const leitura = interpretarECard(payload);
-  if (leitura.tipo === "carteirinha") return processarCarteirinha(payload, leitura, origem, formato);
-
+  const carteirinha = leitura.tipo === "carteirinha";
   const { codigo, nusp } = leitura;
+  const jogo = seletorJogo.value;
 
-  // Procura primeiro na lista de inscritos carregada, depois na filiação.
-  const naLista = elenco.find((a) =>
-    (codigo && a.codigoEcard && a.codigoEcard === codigo) ||
-    (nusp && a.nusp && a.nusp === nusp));
-  const naFiliacao = !naLista && filiados
-    ? filiados.atletas.find((a) =>
-      (nusp && a.nusp === nusp) || (codigo && a.codigoEcard && a.codigoEcard === codigo))
-    : null;
-  const atleta = naLista || (naFiliacao && {
-    nusp: naFiliacao.nusp,
-    nome: naFiliacao.nome,
-    atletica: naFiliacao.atletica,
-    codigoEcard: naFiliacao.codigoEcard || "",
-    situacao: estaRegular(naFiliacao) ? "inscrito" : naFiliacao.situacao,
-  });
-
-  const aptidao = aptidaoNoJogo({ nusp: atleta?.nusp || nusp, codigo, filiado: naFiliacao });
-  const situacaoBoa = atleta && /^(inscrito|apto|ok|aprovado|regular)$/i.test(atleta.situacao);
-
-  let nivel = "alerta";
-  let titulo = "Não encontrado na filiação";
   if (!codigo && !nusp) {
-    nivel = "erro";
-    titulo = "Código não reconhecido";
-  } else if (atleta && !situacaoBoa) {
-    nivel = "erro";
-    titulo = `Impedido: ${atleta.situacao}`;
-  } else if (aptidao.verificavel && aptidao.apto) {
-    nivel = "ok";
-    titulo = "Liberado para jogar";
-  } else if (aptidao.verificavel && atleta) {
-    nivel = "erro";
-    titulo = "Não é de nenhuma das equipes deste jogo";
-  } else if (situacaoBoa) {
-    nivel = "ok";
-    titulo = "Liberado para jogar";
-  } else if (aptidao.verificavel) {
-    nivel = "erro";
-    titulo = "Não é de nenhuma das equipes deste jogo";
-  } else if (!elenco.length && !filiados) {
-    titulo = "Leitura registrada (sem lista carregada)";
+    mostrarResultado({ nivel: "erro", titulo: carteirinha
+      ? "Carteirinha sem número USP — confira pelo e-Card"
+      : "Código não reconhecido", detalhes: { "Conteúdo lido": payload.slice(0, 140) } });
+    return;
   }
 
-  const jogo = seletorJogo.value;
-  ultimaLeitura = { codigo, nusp, atleta };
+  let resposta;
+  try {
+    resposta = await conferirECard({
+      codigo: carteirinha ? null : codigo,
+      nusp,
+      formato: carteirinha ? "carteirinha" : formato || origem,
+      jogo,
+      atleticas: atleticasDoJogo,
+    });
+  } catch (erro) {
+    mostrarResultado({ nivel: "erro", titulo: "Falha ao conferir no servidor",
+      detalhes: { Erro: erro.message, "Conteúdo lido": payload.slice(0, 140) } });
+    return;
+  }
+
+  const { nivel, titulo } = VEREDITO[resposta.resultado] || { nivel: "alerta", titulo: resposta.resultado };
+  ultimaLeitura = carteirinha ? null : { codigo, nusp, achado: resposta.resultado !== "nao_encontrado" };
+
   mostrarResultado({
     nivel,
     titulo,
     detalhes: {
-      "Código do e-Card": codigo || "—",
-      "Número USP": atleta?.nusp || nusp || "—",
-      Atleta: atleta?.nome || "—",
-      Atlética: atleta?.atletica || "—",
-      "Nesta partida": equipesDoJogo
-        ? (aptidao.apto ? `joga por ${aptidao.equipe}` : "não é das equipes em quadra")
-        : "—",
+      Documento: carteirinha ? `Carteirinha LAAUSP ${leitura.temporada || ""}`.trim() : "e-Card USP",
+      "Código do e-Card": codigo && !carteirinha ? codigo : "—",
+      "Número USP": nusp || "—",
+      Atleta: resposta.nome || "—",
+      Atlética: resposta.atletica || "—",
+      Situação: resposta.situacao || "—",
+      "Nesta partida": atleticasDoJogo && resposta.resultado === "apto"
+        ? `joga por ${equipeDaAtletica(resposta.atletica) || resposta.atletica}` : "—",
       Jogo: jogo || "—",
       Origem: { camera: "Câmera", foto: "Foto", manual: "Digitado" }[origem],
       Formato: NOME_DO_FORMATO[formato] || formato || "—",
-      "Conteúdo lido": payload.slice(0, 140),
     },
   });
   atualizarCaixaDeVinculo();
 
   registros.unshift({
     quando: new Date().toISOString(),
-    codigoEcard: codigo,
-    nusp: atleta?.nusp || nusp,
-    nome: atleta?.nome || "",
-    atletica: atleta?.atletica || "",
+    codigoEcard: carteirinha ? "" : codigo,
+    nusp,
+    nome: resposta.nome || "",
+    atletica: resposta.atletica || "",
     jogo,
     situacao: titulo,
     origem,
@@ -532,66 +429,6 @@ function processar(payload, origem, formato = "") {
   guardar(CHAVE_REGISTROS, registros);
   renderizarRegistros();
 
-  if (navigator.vibrate) navigator.vibrate(nivel === "ok" ? 60 : [60, 60, 60]);
-}
-
-/** Carteirinha digital da LAAUSP: confere direto na lista de filiados. */
-function processarCarteirinha(payload, leitura, origem, formato = "") {
-  const filiado = filiados?.atletas.find((a) => idDoAtleta(a) === leitura.idAtleta);
-  const regular = filiado && estaRegular(filiado);
-  const aptidao = aptidaoNoJogo({ nusp: filiado?.nusp || leitura.nusp, codigo: "", filiado });
-
-  let nivel = "alerta";
-  let titulo = "Carteirinha não encontrada na filiação";
-  if (!filiados) {
-    titulo = "Carteirinha lida (lista de filiados indisponível)";
-  } else if (filiado && !regular) {
-    nivel = "erro";
-    titulo = `Impedido: filiação ${filiado.situacao}`;
-  } else if (aptidao.verificavel && !aptidao.apto) {
-    nivel = "erro";
-    titulo = "Não é de nenhuma das equipes deste jogo";
-  } else if (regular) {
-    nivel = "ok";
-    titulo = "Liberado para jogar";
-  }
-
-  const jogo = seletorJogo.value;
-  ultimaLeitura = null;
-  atualizarCaixaDeVinculo();
-  mostrarResultado({
-    nivel,
-    titulo,
-    detalhes: {
-      Documento: `Carteirinha LAAUSP ${leitura.temporada || ""}`.trim(),
-      "Número USP": filiado?.nusp || leitura.nusp || "—",
-      Atleta: filiado?.nome || "—",
-      Atlética: filiado?.atletica || "—",
-      Modalidades: filiado?.modalidades?.join(", ") || "—",
-      Jogo: jogo || "—",
-      "Nesta partida": equipesDoJogo
-        ? (aptidao.apto ? `joga por ${aptidao.equipe}` : "não é das equipes em quadra")
-        : "—",
-      Origem: { camera: "Câmera", foto: "Foto", manual: "Digitado" }[origem],
-      Formato: NOME_DO_FORMATO[formato] || formato || "—",
-    },
-  });
-
-  registros.unshift({
-    quando: new Date().toISOString(),
-    codigoEcard: "",
-    nusp: filiado?.nusp || leitura.nusp,
-    nome: filiado?.nome || "",
-    atletica: filiado?.atletica || "",
-    jogo,
-    situacao: titulo,
-    origem,
-    formato,
-    payload,
-  });
-  registros = registros.slice(0, 500);
-  guardar(CHAVE_REGISTROS, registros);
-  renderizarRegistros();
   if (navigator.vibrate) navigator.vibrate(nivel === "ok" ? 60 : [60, 60, 60]);
 }
 
@@ -599,40 +436,48 @@ function processarCarteirinha(payload, leitura, origem, formato = "") {
 
 function atualizarCaixaDeVinculo() {
   const caixa = document.getElementById("caixa-vinculo");
-  const precisa = Boolean(ultimaLeitura?.codigo) && !ultimaLeitura.atleta;
+  // Número curto é número USP digitado, não código de cartão: nada a vincular.
+  const precisa = Boolean(ultimaLeitura?.codigo) && !ultimaLeitura.achado &&
+    ultimaLeitura.codigo !== ultimaLeitura.nusp;
   caixa.hidden = !precisa;
+  document.getElementById("vinculo-erro").hidden = true;
   if (!precisa) return;
   document.getElementById("vinculo-codigo").textContent = ultimaLeitura.codigo;
   document.getElementById("vinculo-nusp").value = ultimaLeitura.nusp || "";
-  document.getElementById("vinculo-nome").value = "";
-  document.getElementById("vinculo-atletica").value = "";
 }
 
-document.getElementById("btn-vincular").addEventListener("click", () => {
+/** Grava o código do cartão na linha do filiado (vincular_ecard, no banco) e
+    confere de novo — agora o e-Card sozinho acha a pessoa. */
+document.getElementById("btn-vincular").addEventListener("click", async () => {
   if (!ultimaLeitura?.codigo) return;
+  const erro = document.getElementById("vinculo-erro");
+  erro.hidden = true;
   const nusp = document.getElementById("vinculo-nusp").value.replace(/\D/g, "");
   if (!nusp) {
-    alert("Informe o número USP do atleta para gravar o vínculo.");
+    erro.textContent = "Informe o número USP do atleta.";
+    erro.hidden = false;
     return;
   }
-  const novo = {
-    nusp,
-    codigoEcard: ultimaLeitura.codigo,
-    nome: document.getElementById("vinculo-nome").value.trim(),
-    atletica: document.getElementById("vinculo-atletica").value.trim(),
-    modalidade: "",
-    situacao: "inscrito",
-  };
-  elenco = [...elenco.filter((a) => a.codigoEcard !== novo.codigoEcard && a.nusp !== novo.nusp), novo];
-  guardar(CHAVE_ELENCO, elenco);
-  statusElenco.textContent = `${elenco.length} atleta(s) — lista guardada neste aparelho.`;
-  document.getElementById("caixa-vinculo").hidden = true;
-  processar(ultimaLeitura.codigo, "manual");
-});
-
-document.getElementById("btn-exportar-elenco").addEventListener("click", () => {
-  baixarCSV(["nusp", "codigoEcard", "nome", "atletica", "modalidade", "situacao"], elenco,
-    `elenco-laausp-${new Date().toISOString().slice(0, 10)}.csv`);
+  try {
+    const sb = await cliente();
+    const { data: achados, error } = await sb.from("filiados")
+      .select("id, nome, atletica, temporada")
+      .eq("nusp", nusp)
+      .order("temporada", { ascending: false });
+    if (error) throw error;
+    if (!achados.length) throw new Error(`nenhum filiado com o número USP ${nusp}`);
+    const temporada = achados[0].temporada;
+    for (const filiado of achados.filter((a) => a.temporada === temporada)) {
+      const { error: erroVinculo } = await sb.rpc("vincular_ecard", { filiado: filiado.id, codigo: ultimaLeitura.codigo });
+      if (erroVinculo) throw erroVinculo;
+    }
+    const codigo = ultimaLeitura.codigo;
+    document.getElementById("caixa-vinculo").hidden = true;
+    await processar(codigo, "manual");
+  } catch (falha) {
+    erro.textContent = `Não foi possível vincular: ${falha.message}.`;
+    erro.hidden = false;
+  }
 });
 
 function mostrarResultado({ nivel, titulo, detalhes }) {
@@ -676,7 +521,13 @@ document.getElementById("btn-limpar").addEventListener("click", () => {
   renderizarRegistros();
 });
 
-if (sessionStorage.getItem(CHAVE_SESSAO)) abrirPainel();
+try {
+  const sessao = await sessaoAtual();
+  if (sessao) await entrarComSessao(sessao);
+} catch (erro) {
+  erroLogin.textContent = `Não foi possível conferir sua sessão (${erro.message}).`;
+  erroLogin.hidden = false;
+}
 </script>
 </body>
 </html>

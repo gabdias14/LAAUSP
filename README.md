@@ -25,7 +25,7 @@ python3 -m http.server 8000     # http://localhost:8000
 | `regulamento.html` | Regulamento Oficial dos Jogos da Liga, em PDF, com leitor embutido e download. |
 | `contato.html` | Feedback e solicitações: canal público para sugestões, solicitações, dúvidas e reclamações. |
 | `atleta.html` | Área do atleta: carteirinha digital da LAAUSP e cartela de fidelidade da Pizzaria Europa. |
-| `restrito.html` | Área do representante: leitura do QR do e-Card **e da carteirinha LAAUSP**, conferência contra a lista de inscritos e registro das leituras. |
+| `restrito.html` | Área da mesa: login pelo e-mail, leitura do QR do e-Card **e da carteirinha LAAUSP**, conferência no servidor e registro das leituras. |
 | `sandbox.html` | Sandbox: todas as funções acima para testar sem senha, com os atletas fictícios de `data/filiados.exemplo.json` — carteirinha, conferência na mesa (com cenários prontos), vínculo do e-Card, fidelidade, mata-mata e feedback. Nada é enviado nem gravado no aparelho. |
 
 ## Dados dos jogos
@@ -55,29 +55,21 @@ abas de calendário para preencher rodada e dia da semana.
 O QR Code do e-Card USP carrega **apenas o código numérico do cartão**
 (10 dígitos) — ele **não é** o número USP. Por isso a conferência funciona assim:
 
-1. O operador lê o QR (câmera ao vivo ou foto do e-Card enviada pelo atleta).
-2. O site procura esse código em `data/atletas.json` (ou na lista importada no
-   aparelho) e mostra **Liberado para jogar**, **Impedido** ou
-   **Não encontrado na lista**.
-3. Quando o código é novo, aparece a caixa **Vincular e-Card a um atleta**: o
-   operador informa o número USP e o vínculo passa a valer nas próximas leituras.
-   A lista pode ser exportada em CSV para virar a base oficial de inscritos.
+1. O operador entra com o e-mail cadastrado pela diretoria como **mesa**
+   (link de acesso no e-mail, sem senha).
+2. Lê o QR (câmera ao vivo ou foto do e-Card enviada pelo atleta).
+3. O site manda só o código lido e as atléticas do jogo escolhido para a função
+   `conferir_ecard` no Supabase, que responde **Liberado para jogar**,
+   **Impedido: filiação irregular**, **Não é de nenhuma das equipes deste jogo**
+   ou **Não encontrado na filiação** — com nome, atlética e situação, e nada mais
+   da base.
+4. Quando o código é novo, aparece a caixa **Vincular e-Card a um atleta**: o
+   operador informa o número USP e o código fica gravado na filiação, no banco.
+   Da próxima vez o e-Card sozinho basta, em qualquer aparelho.
 
-Isso cobre o piloto: peça aos atletas a foto do e-Card, leia todas pela opção
-**Ler de uma foto**, vincule cada código a um número USP e exporte a lista.
-
-Formato da lista de inscritos (`data/atletas.json`, ou CSV/JSON importado):
-
-```json
-[{ "nusp": "10000001", "codigoEcard": "9000000001", "nome": "Fulana de Tal",
-   "atletica": "EACH", "modalidade": "FM", "situacao": "inscrito" }]
-```
-
-`situacao` valendo `inscrito`, `apto`, `ok` ou `aprovado` libera o atleta;
-qualquer outro valor (`pendente`, `suspenso`…) aparece como impedido.
-
-As leituras ficam em `localStorage` do aparelho do operador e podem ser
-exportadas em CSV (data/hora, código do e-Card, número USP, jogo, resultado).
+Cada conferência fica na tabela `leituras` com o jogo, o resultado e quem
+conferiu. A lista na tela é só o histórico daquele aparelho e pode ser
+exportada em CSV.
 
 ### Leitor de QR
 
@@ -86,20 +78,11 @@ Usa a API nativa `BarcodeDetector` quando disponível e cai para o
 navegadores, incluindo Safari/iOS. **A câmera só abre em HTTPS** (ou em
 `localhost`) — publique o site antes de usar no jogo.
 
-### Limite conhecido do acesso restrito
+### Quem entra na área restrita
 
-Como o site é estático, a senha da área restrita mora no próprio código
-(`assets/js/config.js`) e apenas esconde a tela do operador — ela **não é
-segurança de verdade**. Serve para o piloto do scanner; antes de guardar dados
-de atletas de forma permanente é preciso um backend com autenticação real
-(login por atlética, papéis de representante/gestão) e banco de dados.
-
-A senha nao fica em claro no repositorio — so o hash SHA-256, em
-`config.js`. Para trocar, gere o hash do novo valor e cole la:
-
-```bash
-printf 'nova-senha' | sha256sum
-```
+O papel de cada pessoa mora na tabela `perfis`. Para cadastrar alguém como mesa
+ou diretoria, a diretoria insere o e-mail em `convites` (pelo painel do
+Supabase, por enquanto); vale tanto antes quanto depois do primeiro login.
 
 ## Regulamento
 
@@ -110,14 +93,15 @@ Google Doc em PDF e substitua o arquivo com o mesmo nome.
 ## Feedback dos usuários
 
 Toda página tem um ícone de chat no canto inferior direito: assunto, mensagem e
-contato opcional. A página `contato.html` pede também nome e atlética. Como não
-há backend, o envio tenta três caminhos em ordem, configurados em
-`assets/js/config.js`:
+contato opcional. A página `contato.html` pede também nome e atlética. O envio
+tenta quatro caminhos em ordem, configurados em `assets/js/config.js`:
 
+0. **Supabase** (padrão) → o recado vai para a tabela `feedback`, com status
+   `novo`, e só a diretoria lê. Se o envio falhar, segue para os próximos;
 1. **`FEEDBACK_GOOGLE_FORM`** preenchido → o recado vai para um Google Forms e
    cai na planilha de respostas;
 2. **`FEEDBACK_ENDPOINT`** preenchido → `POST` em JSON para qualquer URL;
-3. **nenhum dos dois** (padrão de hoje) → o site abre o e-mail do usuário já
+3. **nenhum dos anteriores** → o site abre o e-mail do usuário já
    preenchido para `EMAIL_FEEDBACK`.
 
 O terceiro caminho **perde mensagens em silêncio**: quem não apertar "enviar" no
@@ -194,8 +178,9 @@ ficha — informação útil para a atlética montar o time, sem valor de restri
 
 ## Área do atleta
 
-O atleta entra pelo **número USP** ou pela dupla **atlética + nome completo**,
-conferidos contra a base de filiados. A área tem duas abas:
+O atleta digita o **e-mail da ficha de filiação** e recebe um link de acesso.
+Ao voltar pelo link, o site busca no Supabase a filiação com esse e-mail — a RLS
+só devolve a linha da própria pessoa. A área tem duas abas:
 
 ### Carteirinha digital
 
@@ -285,13 +270,34 @@ O **CPF do formulário é descartado de propósito** pelo parser: a carteirinha 
 precisa dele.
 
 > **Dados pessoais.** `data/filiados.json` tem nome, e-mail e número USP de
-> ~3.400 atletas, então está no `.gitignore` e não vai para o repositório. O
-> site cai em `data/filiados.exemplo.json` (dados fictícios) quando o arquivo
-> real não existe. Atenção: publicar o site com o arquivo real **torna essa
-> lista pública** — em um site estático não há como o navegador consultar a base
-> sem baixá-la. Se isso não for aceitável (e provavelmente não é, pela LGPD
-> citada no próprio formulário), a área do atleta precisa do backend com login
-> antes de ir ao ar com os dados reais.
+> ~3.400 atletas, então está no `.gitignore` e não vai para o repositório nem
+> para o site. Ele vai para o banco:
+
+```bash
+# PowerShell: $env:SUPABASE_SECRET_KEY="sb_secret_..."
+python scripts/importar-supabase.py data/filiados.json               # temporada nova
+python scripts/importar-supabase.py data/filiados.json --substituir  # recarregar
+```
+
+A chave secreta (Supabase → Project Settings → API Keys) ignora a RLS: use só
+na variável de ambiente, nunca em arquivo. Ao recarregar, os códigos de e-Card
+que a mesa já tinha vinculado são preservados.
+
+## Backend (Supabase)
+
+Projeto `laausp` (sa-east-1). O esquema está versionado em
+`supabase/migrations/`: tabelas, papéis (`diretoria`, `mesa`, `atleta`) e as
+regras de RLS que decidem o que cada um lê. A chave publicável em
+`assets/js/config.js` é pública por natureza; a proteção dos dados está na RLS.
+
+Configuração que fica no painel do Supabase, fora do repositório:
+
+- **Authentication → URL Configuration:** Site URL e Redirect URLs com o
+  endereço publicado (`https://gabdias14.github.io/LAAUSP/**`).
+- **Authentication → SMTP:** o servidor de e-mail padrão do Supabase só entrega
+  para quem é membro do projeto e tem limite baixo por hora. Para atletas
+  receberem o link, configure um SMTP próprio (Resend, Brevo, ou o Gmail da
+  liga com senha de app).
 
 ## Publicação
 

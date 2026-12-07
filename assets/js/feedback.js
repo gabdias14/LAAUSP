@@ -1,11 +1,13 @@
 /* Ícone de feedback presente em todas as páginas.
 
-   Sem backend, o envio tenta três caminhos em ordem: o Google Forms da liga,
-   um endpoint JSON qualquer, e por último o e-mail do usuário já preenchido.
+   O envio tenta, em ordem: a tabela `feedback` do Supabase, o Google Forms da
+   liga, um endpoint JSON qualquer, e por último o e-mail do usuário já
+   preenchido. Se o Supabase falhar, cai no caminho seguinte.
    Em todos eles o texto fica guardado no aparelho, para nada se perder se o
    envio falhar. */
 
 import { el } from "./liga.js";
+import { supabaseConfigurado, inserir } from "./supabase.js";
 import { FEEDBACK_GOOGLE_FORM, FEEDBACK_ENDPOINT, EMAIL_FEEDBACK, CHAVE_FEEDBACK } from "./config.js";
 
 export const TIPOS = [
@@ -74,7 +76,24 @@ async function enviarAoFormulario(registro) {
   return "formulario";
 }
 
+/* Só as colunas da tabela viajam; `quando` e `status` o banco preenche. */
+async function enviarAoSupabase({ tipo, mensagem, nome, atletica, contato, pagina }) {
+  await inserir("feedback", {
+    tipo, mensagem,
+    nome: nome || null, atletica: atletica || null,
+    contato: contato || null, pagina: pagina || null,
+  });
+  return "supabase";
+}
+
 async function enviar(registro) {
+  if (supabaseConfigurado()) {
+    try {
+      return await enviarAoSupabase(registro);
+    } catch (erro) {
+      console.warn(erro);
+    }
+  }
   if (formularioConfigurado()) return enviarAoFormulario(registro);
   if (!FEEDBACK_ENDPOINT) return "email";
   const resposta = await fetch(FEEDBACK_ENDPOINT, {

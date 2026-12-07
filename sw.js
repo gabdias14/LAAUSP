@@ -3,7 +3,7 @@
    Objetivo principal: a carteirinha abrir no ginásio, onde quase nunca há
    sinal. As páginas e os dados ficam em cache; as leituras seguem online. */
 
-const CACHE = "laausp-v6";
+const CACHE = "laausp-v7";
 
 const ESSENCIAIS = [
   "./",
@@ -26,6 +26,7 @@ const ESSENCIAIS = [
   "assets/js/mata-mata.js",
   "assets/js/fidelidade.js",
   "assets/js/feedback.js",
+  "assets/js/supabase.js",
   "assets/js/config.js",
   "assets/js/scanner.js",
   "assets/vendor/jsQR.js",

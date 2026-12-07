@@ -1,25 +1,25 @@
-/* Configuração da área restrita.
+/* Configuração do site.
 
-   ATENÇÃO: este site é 100% estático, então a "senha" abaixo só esconde a tela
-   do operador — ela NÃO é um controle de segurança de verdade (qualquer pessoa
-   com o link consegue ler este arquivo). Use-a apenas para o piloto do scanner
-   e troque por autenticação de servidor antes de guardar dados de atletas.
-
-   Para trocar a senha, gere o hash SHA-256 e cole abaixo:
+   A área restrita e a área do atleta entram pelo Supabase (link no e-mail e
+   papel no banco). A senha da pizzaria abaixo ainda é do piloto: o site é
+   público, então ela só esconde o botão — a fidelidade sai do localStorage
+   quando os carimbos forem para o banco (item 8 do ROADMAP).
      printf 'nova-senha' | sha256sum
 */
 
-// Senha do representante. O valor em claro nao fica no repositorio.
-export const HASH_SENHA_REPRESENTANTE =
-  "cda0b2813f74574c7f7b70154cfdf971d82d54bc70b4fd00875d2a8ae085b4a2";
-
-// Senha do caixa da Pizzaria Europa para carimbar. Idem: sem valor em claro aqui.
+// Senha do caixa da Pizzaria Europa para carimbar. O valor em claro não fica no repositório.
 export const HASH_SENHA_PIZZARIA =
   "244629b330883e18459a719ba2575e6b072d4c2311acd92a9ef995bb968b0c62";
 
+/* Projeto Supabase da liga. A chave publicável pode ficar no repositório
+   público: ela não dá acesso a nada que a RLS do banco não libere. Nunca
+   coloque aqui a chave secreta (service_role / sb_secret_...). */
+export const SUPABASE_URL = "https://ebmfbvxwjctffbicvbgl.supabase.co";
+export const SUPABASE_CHAVE_PUBLICA = "sb_publishable_NvWw2RwCGjvKfkkBPUY_dQ_X5xJQ7Sr";
+
 /* Para onde vai o feedback enviado pelo ícone de chat e pela página de contato.
 
-   O site tenta, nesta ordem: o Google Forms, depois FEEDBACK_ENDPOINT, e por
+   O site tenta, nesta ordem: o Supabase, o Google Forms, depois FEEDBACK_ENDPOINT, e por
    último abre o e-mail do usuário já preenchido. O caminho do e-mail perde
    quem não apertar "enviar" no aplicativo, então vale configurar o formulário.
 
@@ -44,8 +44,5 @@ export const FEEDBACK_ENDPOINT = "";
 export const EMAIL_FEEDBACK = "laausp@gmail.com";
 
 
-export const CHAVE_SESSAO = "laausp:sessao-representante";
-export const CHAVE_SESSAO_ATLETA = "laausp:sessao-atleta";
 export const CHAVE_REGISTROS = "laausp:registros-scanner";
-export const CHAVE_ELENCO = "laausp:elenco-importado";
 export const CHAVE_FEEDBACK = "laausp:feedback";

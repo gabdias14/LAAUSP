@@ -9,53 +9,45 @@ atualizar isto sem precisar reler o repositório inteiro.
 
 ---
 
-## 1. A decisão que trava quase tudo: backend
+## 1. Backend: Supabase, em andamento
 
-Hoje o site é 100% estático. Para conferir um login, **o navegador baixa a base
-de filiados inteira** — é assim que `atleta.html` e `restrito.html` funcionam.
-Essa única característica é a causa raiz de metade dos itens abaixo.
+Até 06/12/2026 o site era 100% estático: para conferir um login, **o navegador
+baixava a base de filiados inteira**. Por isso `data/filiados.json` (~3.200
+pessoas, com nome, e-mail e número USP) nunca foi publicado, e a área do atleta
+no ar só reconhecia os atletas fictícios de `data/filiados.exemplo.json`.
 
-Consequência direta: `data/filiados.json` (~3.200 pessoas, com nome, e-mail e
-número USP) está no `.gitignore` e **não** é publicado. No ar, a área do atleta
-cai em `data/filiados.exemplo.json`, que é fictício. Ou seja: **a área do atleta
-publicada hoje não reconhece nenhum atleta real.**
+Agora o projeto Supabase `laausp` (sa-east-1) guarda a base, e o esquema está
+versionado em `supabase/migrations/`.
 
-Com o repositório público, publicar o arquivo real tornaria a lista inteira
-acessível a qualquer pessoa — o que a LGPD citada no próprio formulário de
-filiação não permite.
+### O que já está no banco e no site
 
-### O que um backend (Supabase) resolve de uma vez
-
-| Problema de hoje | Como o backend resolve |
+| Peça | Estado |
 | --- | --- |
-| Base de filiados não pode ser publicada | Fica no banco; o navegador consulta só o próprio registro |
-| Senha no `config.js` não é segurança | Auth de verdade, com papéis (atleta, representante, diretoria) |
-| Conferência de súmula roda no cliente | Verificação no servidor, com registro de quem conferiu |
-| Feedback sem caixa de entrada | Tabela `feedback`, com status e responsável |
-| Status do atleta desatualizado | Atualização agendada escrevendo no banco, sem commitar dados |
-| Fidelidade só no `localStorage` | Carimbos no banco, à prova de troca de aparelho e de fraude |
+| Tabelas `atleticas`, `filiados`, `perfis`, `convites`, `leituras`, `feedback` com RLS | No banco. As 24 atléticas já foram carregadas; `filiados` está vazio |
+| Papéis `diretoria`, `mesa`, `atleta`; convite por e-mail define o papel | No banco |
+| `conferir_ecard`: a mesa manda o código lido e recebe só o veredito | No banco, testada com dados fictícios em transação desfeita |
+| `vincular_ecard`: a mesa grava o código do cartão na filiação | No banco e em `restrito.html` |
+| Feedback na tabela `feedback` | No site, testado de ponta a ponta |
+| Login do atleta por link no e-mail da ficha | No site (`atleta.html`) |
+| Login da mesa por link + papel no banco | No site (`restrito.html`) |
+| `scripts/importar-supabase.py` para carregar `filiados.json` | Pronto, nunca rodado com a base real |
 
-### Esboço de esquema
+### O que falta para ir ao ar
 
-```
-atleticas      (id, sigla, nome, cor_primaria, cor_secundaria, apelidos[])
-pessoas        (id, nome, nusp, email, codigo_ecard, vinculo)
-filiacoes      (pessoa_id, atletica_id, temporada, situacao, pagamento)
-modalidades    (id, nome, genero)
-equipes        (id, modalidade_id, atletica_ids[])   -- combinadas, até 3 (Art. 6 §2)
-jogos          (id, codigo, modalidade_id, equipe_a, equipe_b, data, local, rodada, placar_a, placar_b)
-classificacao  (modalidade_id, equipe_id, grupo, j, p, v, d, pontos_pro, pontos_contra)
-leituras       (id, jogo_id, pessoa_id, quando, formato, resultado, conferido_por)
-feedback       (id, tipo, mensagem, contato, pagina, quando, status)
-carimbos       (pessoa_id, quando, dado_por, resgatado_em)
-```
+1. **Carregar a base real.** Rodar `scripts/importar-supabase.py` na máquina
+   que tem `data/filiados.json`, com a chave secreta no ambiente.
+2. **SMTP próprio.** O e-mail padrão do Supabase só entrega para membros do
+   projeto e tem limite baixo por hora. Sem SMTP, nenhum atleta recebe o link.
+3. **URLs de retorno.** Em Authentication → URL Configuration, cadastrar
+   `https://gabdias14.github.io/LAAUSP/**` (e o domínio próprio, se vier o D5).
+4. **Cadastrar mesa e diretoria** em `convites`. Depende de D3.
+5. **Painel da diretoria** para ler o feedback, convidar pessoas e ver as
+   leituras sem abrir o painel do Supabase.
 
-Vínculos que importam: `filiacoes` é o que decide quem entra em súmula
-(Artigo 7 e Artigo 8 §1); `equipes.atletica_ids` é o que permite equipe
-combinada; `leituras.pessoa_id` é o que liga o e-Card lido ao atleta.
-
-**Pendente de você:** criar o projeto no Supabase e passar a URL e a chave
-anônima. O resto (esquema, RLS, migração dos dados, cliente no site) eu monto.
+Decisão sobre hospedagem: o site continua no GitHub Pages. O Railway foi
+considerado e descartado. Mover os arquivos estáticos não resolvia nada, e
+como backend ele exigiria escrever à mão a autenticação e as permissões que o
+Supabase já traz com a RLS.
 
 ---
 
@@ -63,18 +55,17 @@ anônima. O resto (esquema, RLS, migração dos dados, cliente no site) eu monto
 
 | # | Item | Por que importa | Depende de |
 | --- | --- | --- | --- |
-| 1 | Publicar a base real de filiados com segurança | A área do atleta no ar hoje é fictícia | Backend |
-| 2 | Login de verdade | `liga2026` no `config.js` só esconde a tela; o JS é baixado por qualquer visitante | Backend |
+| 1 | Publicar a base real de filiados com segurança | Banco e login prontos; falta rodar o import, configurar SMTP e as URLs de retorno (seção 1) | Você: base real e SMTP |
+| 2 | Login de verdade | Atleta e mesa já usam link no e-mail. Falta a senha da pizzaria, que ainda é hash no `config.js` | Item 8 |
 | 3 | Importar as fichas das demais atléticas | Só 145 de ~3.200 têm número USP, e sem ele **o e-Card não identifica o atleta** | Fichas das atléticas |
-| 4 | Caixa de entrada do feedback | Hoje abre o e-mail da pessoa; quem não apertar "enviar" some sem deixar rastro | Google Forms (decidido) ou backend |
-| 5 | Aba própria de classificação | Hoje ela fica no fim de `jogos.html`, embaixo de 169 jogos e com 11 modalidades empilhadas | — |
-| 6 | Simulador de mata-mata | Artigo 16 define séries Ouro/Prata e o chaveamento | Dúvida D1 |
+| 4 | Caixa de entrada do feedback | Já grava na tabela `feedback`; falta uma tela para a diretoria ler e mudar o status | Painel da diretoria |
 | 7 | Atualização automática dos dados | Segunda 18h e sexta 23h, pedido da liga | Fazer os scripts buscarem a planilha (ver abaixo) |
 | 8 | Fidelidade da pizzaria fora do `localStorage` | Some ao trocar de aparelho e é forjável pelo próprio atleta | Backend |
 | 9 | Limpar o histórico do git | O repositório é público e o histórico ainda tem número USP, e-mail USP e código de e-Card reais | Decisão sua (reescrita é destrutiva) |
 | 10 | Testes automatizados | Não existe nenhum; toda validação até aqui foi manual no navegador | — |
 | 11 | Reservas de quadra | Planilha `[CONTROLE 2026] RESERVAS QUADRAS`, fora do MVP | Backend |
 | 12 | Envio de súmulas pelos representantes | Fora do MVP | Backend |
+| 13 | Painel da diretoria | Ler feedback, convidar mesa e diretoria e ver as leituras sem abrir o painel do Supabase | D3 |
 
 ### Detalhe do item 7 — por que a atualização semanal ainda não existe
 
@@ -95,12 +86,12 @@ O que impede, e não é só uma decisão:
    workflow agendado com parser não verificado só produziria falha silenciosa
    duas vezes por semana.
 3. **A metade do atleta não pode ser commitada.** O status do atleta vem de
-   `data/filiados.json`, com ~3.200 pessoas. Com o repositório público, um
-   workflow que commite esse arquivo expõe a base inteira. Essa metade depende
-   do backend (seção 1), não de ajuste no script.
+   `data/filiados.json`, com ~3.200 pessoas. Com o banco pronto, o caminho é o
+   workflow escrever direto no Supabase com a chave secreta guardada nos
+   secrets do GitHub, e não commitar arquivo.
 
 Ou seja: a parte de jogos e classificação é viável assim que o parser buscar a
-planilha, e vale fazer. A parte do status do atleta não é viável sem backend.
+planilha, e vale fazer. A parte do status do atleta passa a ser viável escrevendo no banco.
 
 ---
 
@@ -150,5 +141,19 @@ mesclagens). O export em markdown no repositório é um retrato, não a fonte.
 - **Elegibilidade por filiação, não por ficha.** Artigo 7 e Artigo 8 §1:
   qualquer atleta filiado regular de uma das atléticas da equipe pode jogar
   qualquer modalidade. Modalidade e naipe na ficha são intenção, não restrição.
+- **Aba de classificação** (antigo item 5). Feita em 21/09/2026 em
+  `classificacao.html`, com seletor de modalidade; `jogos.html` só aponta para ela.
+- **Simulador de mata-mata** (antigo item 6). Feito em 21/09/2026. O corte entre
+  Ouro e Prata ficou ajustável na tela porque D1 continua aberta, e não simula a
+  fase de grupos porque D2 também continua.
+- **Backend no Supabase, site no GitHub Pages** (06/12/2026). A conferência da
+  mesa roda no servidor (`conferir_ecard`). Ordem do veredito: não encontrado,
+  depois irregular, depois outra atlética, depois apto. Irregular vem antes de
+  outra atlética porque é o impedimento que a mesa não resolve. `PENDENTE` conta
+  como irregular: só `REGULAR` joga (Art. 7). Sem jogo escolhido, a função só diz
+  se a filiação está regular.
+- **Lista de inscritos local removida da mesa.** Importar CSV/JSON no aparelho e
+  `data/atletas.json` competiam com a filiação como fonte da verdade. O vínculo
+  e-Card ↔ número USP agora vai para o banco.
 - **Repositório público.** Feito em 21/09/2026, com os dados pessoais do estado
   atual já removidos. O histórico não foi reescrito.

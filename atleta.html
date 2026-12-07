@@ -35,30 +35,23 @@
   <section id="tela-login">
     <h1>Área do atleta</h1>
     <p class="subtitulo">
-      Acesso para atletas filiados à LAAUSP. Entre com seu número USP ou com sua
-      atlética e nome completo, como constam na ficha de filiação.
+      Acesso para atletas filiados à LAAUSP. Digite o e-mail que você usou na
+      ficha de filiação: mandamos um link de acesso para ele, sem senha.
     </p>
 
     <form class="cartao" id="form-login" style="max-width:520px">
-      <label class="campo" style="margin-bottom:12px">Número USP
-        <input type="text" id="login-nusp" inputmode="numeric" autocomplete="username">
+      <label class="campo" style="margin-bottom:16px">E-mail da ficha de filiação
+        <input type="email" id="login-email" autocomplete="email" required style="min-width:min(100%,340px)">
       </label>
-      <p style="margin:0 0 12px;color:var(--tinta-fraca);font-size:13px">ou</p>
-      <label class="campo" style="margin-bottom:12px">Atlética
-        <select id="login-atletica"></select>
-      </label>
-      <label class="campo" style="margin-bottom:16px">Nome completo
-        <input type="text" id="login-nome" list="lista-nomes" autocomplete="name" style="min-width:min(100%,340px)">
-        <datalist id="lista-nomes"></datalist>
-      </label>
-      <button type="submit">Entrar</button>
+      <button type="submit" id="btn-enviar-link">Enviar link de acesso</button>
       <p id="erro-login" hidden style="color:var(--vermelho);margin:12px 0 0"></p>
+      <p id="link-enviado" hidden style="color:var(--verde);margin:12px 0 0"></p>
     </form>
 
     <p class="aviso" style="margin-top:20px;max-width:640px">
-      Versão piloto: a conferência é feita no próprio navegador, contra a lista de
-      filiados publicada com o site. Não há senha individual ainda — isso depende
-      do login por servidor previsto para a próxima etapa.
+      O link vale para este navegador e expira em uma hora. Se o e-mail não
+      chegar, confira o spam e se é o mesmo endereço da ficha. Quer só ver como
+      funciona? Use o <a href="sandbox.html">sandbox</a>, com atletas fictícios.
     </p>
   </section>
 
@@ -142,72 +135,64 @@
 <script type="module">
 import { el, marcarNavegacao } from "./assets/js/liga.js";
 import { montarFeedback } from "./assets/js/feedback.js";
-import { carregarFiliados, carregarAtleticas, identidadeDa, buscarAtleta, estaRegular, idDoAtleta, normalizar } from "./assets/js/atletas.js";
+import { carregarAtleticas, identidadeDa, estaRegular, idDoAtleta } from "./assets/js/atletas.js";
+import { enviarLinkDeAcesso, sessaoAtual, sair, minhasFiliacoes } from "./assets/js/supabase.js";
 import { montarCarteirinha } from "./assets/js/carteirinha.js";
 import { baixarCarteirinhaPNG, compartilharCarteirinha } from "./assets/js/cartao-imagem.js";
 import { lerCartao, carimbar, desfazerUltimoCarimbo, resgatar, completo, montarCartela, CARIMBOS_PARA_PREMIO } from "./assets/js/fidelidade.js";
-import { HASH_SENHA_PIZZARIA, CHAVE_SESSAO_ATLETA } from "./assets/js/config.js";
+import { HASH_SENHA_PIZZARIA } from "./assets/js/config.js";
 
 marcarNavegacao();
 montarFeedback();
 
-const filiados = await carregarFiliados();
 const atleticas = await carregarAtleticas();
 let atleta = null;
 
-const seletorAtletica = document.getElementById("login-atletica");
-const listaNomes = document.getElementById("lista-nomes");
-const campoNome = document.getElementById("login-nome");
+/* ---------- entrada: link mágico no e-mail da ficha ---------- */
 
-const siglas = [...new Set(filiados.atletas.map((a) => a.atletica))].sort();
-seletorAtletica.append(el("option", { value: "", text: "Selecione…" }),
-  ...siglas.map((s) => el("option", { value: s, text: s })));
+const erroLogin = document.getElementById("erro-login");
+const avisoEnviado = document.getElementById("link-enviado");
+const botaoEnviar = document.getElementById("btn-enviar-link");
 
-function atualizarSugestoes() {
-  const sigla = seletorAtletica.value;
-  const nomes = filiados.atletas
-    .filter((a) => !sigla || a.atletica === sigla)
-    .map((a) => a.nome)
-    .slice(0, 1200);
-  listaNomes.replaceChildren(...nomes.map((n) => el("option", { value: n })));
-}
-seletorAtletica.addEventListener("change", atualizarSugestoes);
-atualizarSugestoes();
-
-/* ---------- entrada ---------- */
-
-document.getElementById("form-login").addEventListener("submit", (evento) => {
+document.getElementById("form-login").addEventListener("submit", async (evento) => {
   evento.preventDefault();
-  const erro = document.getElementById("erro-login");
-  erro.hidden = true;
-
-  const achado = buscarAtleta(filiados, {
-    nusp: document.getElementById("login-nusp").value,
-    nome: campoNome.value,
-    atletica: seletorAtletica.value,
-  });
-
-  if (!achado) {
-    erro.textContent = "Não encontramos você na lista de filiados. " +
-      "Confira o número USP ou o nome exatamente como está na ficha de filiação.";
-    erro.hidden = false;
-    return;
+  erroLogin.hidden = true;
+  avisoEnviado.hidden = true;
+  const email = document.getElementById("login-email").value;
+  botaoEnviar.disabled = true;
+  try {
+    await enviarLinkDeAcesso(email);
+    avisoEnviado.textContent = `Pronto: mandamos o link para ${email.trim()}. Abra o e-mail neste aparelho.`;
+    avisoEnviado.hidden = false;
+  } catch (erro) {
+    erroLogin.textContent = /rate|limit|seconds/i.test(erro.message)
+      ? "Muitos pedidos em sequência. Espere um minuto e tente de novo."
+      : `Não foi possível enviar o link (${erro.message}).`;
+    erroLogin.hidden = false;
+  } finally {
+    botaoEnviar.disabled = false;
   }
-  if (achado.ambiguo) {
-    erro.textContent = "Há mais de um atleta com esse nome. Entre pelo número USP.";
-    erro.hidden = false;
-    return;
-  }
-  sessionStorage.setItem(CHAVE_SESSAO_ATLETA, idDoAtleta(achado));
-  abrirPainel(achado);
 });
 
-document.getElementById("btn-sair").addEventListener("click", () => {
-  sessionStorage.removeItem(CHAVE_SESSAO_ATLETA);
+document.getElementById("btn-sair").addEventListener("click", async () => {
+  await sair();
   atleta = null;
   document.getElementById("tela-atleta").hidden = true;
   document.getElementById("tela-login").hidden = false;
 });
+
+/** Depois do link: busca a filiação pelo e-mail confirmado. A RLS garante
+    que só vem a linha da própria pessoa. */
+async function entrarComSessao(sessao) {
+  const filiacoes = await minhasFiliacoes();
+  if (!filiacoes.length) {
+    erroLogin.textContent = `O e-mail ${sessao.user.email} não está na lista de filiados. ` +
+      "Confira se é o mesmo da ficha ou fale com a diretoria da sua atlética.";
+    erroLogin.hidden = false;
+    return;
+  }
+  await abrirPainel(filiacoes[0]);
+}
 
 async function abrirPainel(encontrado) {
   atleta = encontrado;
@@ -217,7 +202,7 @@ async function abrirPainel(encontrado) {
 
   identidadeAtual = identidadeDa(atleta.atletica, atleticas);
   const area = document.getElementById("area-carteirinha");
-  area.replaceChildren(await montarCarteirinha(atleta, identidadeAtual, filiados.temporada));
+  area.replaceChildren(await montarCarteirinha(atleta, identidadeAtual, atleta.temporada));
   prepararBotoes();
 
   const aviso = document.getElementById("aviso-situacao");
@@ -242,7 +227,7 @@ const botaoInstalar = document.getElementById("btn-instalar");
 
 document.getElementById("btn-imagem").addEventListener("click", async () => {
   try {
-    const nome = await baixarCarteirinhaPNG(atleta, identidadeAtual, filiados.temporada);
+    const nome = await baixarCarteirinhaPNG(atleta, identidadeAtual, atleta.temporada);
     avisoCarteirinha.textContent = `Imagem salva como ${nome}.`;
   } catch (erro) {
     avisoCarteirinha.textContent = `Não deu para gerar a imagem: ${erro.message}`;
@@ -251,7 +236,7 @@ document.getElementById("btn-imagem").addEventListener("click", async () => {
 
 botaoCompartilhar.addEventListener("click", async () => {
   try {
-    const compartilhou = await compartilharCarteirinha(atleta, identidadeAtual, filiados.temporada);
+    const compartilhou = await compartilharCarteirinha(atleta, identidadeAtual, atleta.temporada);
     if (!compartilhou) avisoCarteirinha.textContent = "Este navegador não abre o menu de compartilhar.";
   } catch (erro) {
     if (erro.name !== "AbortError") avisoCarteirinha.textContent = `Falha ao compartilhar: ${erro.message}`;
@@ -348,10 +333,12 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
   });
 }
 
-const sessao = sessionStorage.getItem(CHAVE_SESSAO_ATLETA);
-if (sessao) {
-  const salvo = filiados.atletas.find((a) => idDoAtleta(a) === sessao);
-  if (salvo) await abrirPainel(salvo);
+try {
+  const sessao = await sessaoAtual();
+  if (sessao) await entrarComSessao(sessao);
+} catch (erro) {
+  erroLogin.textContent = `Não foi possível conferir sua sessão (${erro.message}).`;
+  erroLogin.hidden = false;
 }
 </script>
 </body>
